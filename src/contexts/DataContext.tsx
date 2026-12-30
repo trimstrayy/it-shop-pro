@@ -24,7 +24,8 @@ import {
   RepairJobPart,
   DeviceBrand,
   DeviceModel,
-  DeviceColor
+  DeviceColor,
+  getProductQuantity
   ,ProductCategory
   ,CategoryFieldSchema
 } from '@/types';
@@ -1083,13 +1084,30 @@ export const DataProvider: React.FC<DataProviderProps> = ({ children }) => {
     };
 
     const newDeliveries = buildDeliveriesForInvoice(newInvoice);
+    const deliveryRows = newDeliveries.map(delivery => ({
+      id: delivery.id,
+      invoice_id: delivery.invoiceId,
+      invoice_number: delivery.invoiceNumber,
+      product_code: delivery.productCode,
+      product_name: delivery.productName,
+      quantity: delivery.quantity,
+      current_stage: delivery.currentStage,
+      status: delivery.status,
+      recipient_name: delivery.recipientName,
+      recipient_phone: delivery.recipientPhone,
+      delivery_address: delivery.deliveryAddress,
+      notes: delivery.notes || null,
+    }));
+    const initialEvents = newDeliveries.map(delivery => ({
+      id: delivery.trackingHistory[0].id,
+      delivery_id: delivery.id,
+      stage: delivery.trackingHistory[0].stage,
+      timestamp: delivery.trackingHistory[0].timestamp.toISOString(),
+      notes: delivery.trackingHistory[0].notes || null,
+    }));
 
-    setInvoices(prev => [...prev, newInvoice]);
-    setDeliveries(prev => [...prev, ...newDeliveries]);
-
-    const { data, error } = await supabase.from('invoices').insert({
+    const invoiceRow = {
       id: newInvoice.id,
-      tenant_id: user?.tenantId,
       invoice_number: newInvoice.invoiceNumber,
       quotation_id: newInvoice.quotationId || null,
       customer_id: newInvoice.customerId || null,
@@ -1105,20 +1123,12 @@ export const DataProvider: React.FC<DataProviderProps> = ({ children }) => {
       amount_due: newInvoice.amountDue,
       payment_mode: newInvoice.paymentMode,
       status: newInvoice.status,
-      created_by: newInvoice.createdBy || null,
       paid_at: newInvoice.paidAt?.toISOString() || null,
-    }).select();
-    if (error || !data?.length) {
-      setInvoices(prev => prev.filter(invoice => invoice.id !== newInvoice.id));
-      setDeliveries(prev => prev.filter(delivery => delivery.invoiceId !== newInvoice.id));
-      toast({ title: 'Invoice save failed', description: error?.message || 'The invoice was not saved.', variant: 'destructive' });
-      throw new Error(error?.message || 'The invoice was not saved.');
-    }
-    const { data: itemData, error: itemError } = await supabase.from('invoice_items').insert(newInvoice.items.map(item => ({
+    };
+    const itemRows = newInvoice.items.map(item => ({
       id: item.id,
-      tenant_id: user?.tenantId,
-      invoice_id: newInvoice.id,
-      product_id: item.productId.startsWith('repair-service-') ? null : item.productId,
+      product_id: item.productId?.startsWith('repair-service-') ? null : item.productId || null,
+      is_service: item.productId?.startsWith('repair-service-') === true,
       product_code: item.productCode,
       product_name: item.productName,
       quantity: item.quantity,
@@ -1127,74 +1137,72 @@ export const DataProvider: React.FC<DataProviderProps> = ({ children }) => {
       tax_percent: item.taxPercent,
       discount: item.discount,
       line_total: item.lineTotal,
-    }))).select();
-    if (itemError || !itemData?.length || itemData.length !== newInvoice.items.length) {
-      await supabase.from('invoices').delete().eq('id', newInvoice.id);
-      setInvoices(prev => prev.filter(invoice => invoice.id !== newInvoice.id));
-      setDeliveries(prev => prev.filter(delivery => delivery.invoiceId !== newInvoice.id));
-      toast({ title: 'Invoice items save failed', description: itemError?.message || 'The invoice items were not saved.', variant: 'destructive' });
-      throw new Error(itemError?.message || 'The invoice items were not saved.');
+    }));
+    const { error } = await supabase.rpc('complete_sale', {
+      p_invoice: invoiceRow,
+      p_items: itemRows,
+      p_deliveries: deliveryRows,
+      p_tracking_events: initialEvents,
+    });
+    if (error) throw new Error(error.message);
+
+    setInvoices(prev => [...prev, newInvoice]);
+    setDeliveries(prev => [...prev, ...newDeliveries]);
+
+    const stockChanges = new Map<string, number>();
+    for (const item of newInvoice.items) {
+      if (!item.productId || item.productId.startsWith('repair-service-')) continue;
+      stockChanges.set(item.productId, (stockChanges.get(item.productId) || 0) + item.quantity);
     }
 
-    const deliveryRows = newDeliveries.map(delivery => ({
-      id: delivery.id,
-      tenant_id: user?.tenantId,
-      invoice_id: delivery.invoiceId,
-      invoice_number: delivery.invoiceNumber,
-      product_code: delivery.productCode,
-      product_name: delivery.productName,
-      quantity: delivery.quantity,
-      current_stage: delivery.currentStage,
-      status: delivery.status,
-      recipient_name: delivery.recipientName,
-      recipient_phone: delivery.recipientPhone,
-      delivery_address: delivery.deliveryAddress,
-      notes: delivery.notes || null,
-    }));
-    const { data: deliveryData, error: deliveryError } = await supabase.from('deliveries').insert(deliveryRows).select();
-    if (deliveryError || !deliveryData?.length || deliveryData.length !== deliveryRows.length) {
-      await supabase.from('invoices').delete().eq('id', newInvoice.id);
-      setInvoices(prev => prev.filter(invoice => invoice.id !== newInvoice.id));
-      setDeliveries(prev => prev.filter(delivery => delivery.invoiceId !== newInvoice.id));
-      toast({ title: 'Delivery records save failed', description: deliveryError?.message || 'The delivery records were not saved.', variant: 'destructive' });
-      throw new Error(deliveryError?.message || 'The delivery records were not saved.');
-    }
-    const initialEvents = newDeliveries.map(delivery => ({
-      id: delivery.trackingHistory[0].id,
-      tenant_id: user?.tenantId,
-      delivery_id: delivery.id,
-      stage: delivery.trackingHistory[0].stage,
-      timestamp: delivery.trackingHistory[0].timestamp.toISOString(),
-      notes: delivery.trackingHistory[0].notes || null,
-      updated_by: user?.id || null,
-    }));
-    const { data: initialEventData, error: initialEventError } = await supabase.from('delivery_tracking_events').insert(initialEvents).select();
-    if (initialEventError || !initialEventData?.length || initialEventData.length !== initialEvents.length) {
-      await supabase.from('invoices').delete().eq('id', newInvoice.id);
-      setInvoices(prev => prev.filter(invoice => invoice.id !== newInvoice.id));
-      setDeliveries(prev => prev.filter(delivery => delivery.invoiceId !== newInvoice.id));
-      toast({ title: 'Delivery history save failed', description: initialEventError?.message || 'The initial tracking events were not saved.', variant: 'destructive' });
-      throw new Error(initialEventError?.message || 'The initial tracking events were not saved.');
-    }
+    for (const [productId, quantitySold] of stockChanges) {
+      const product = getProduct(productId);
+      if (!product) continue;
 
-    for (const item of invoiceData.items) {
-      if (!getProduct(item.productId)) continue;
-      const saved = await updateInventory(
-        item.productId,
-        -item.quantity,
-        'sale',
-        invoiceData.createdBy,
-        'System',
-        `Invoice ${newInvoice.invoiceNumber}`
-      );
-      if (!saved) {
-        await supabase.from('invoices').delete().eq('id', newInvoice.id);
-        setInvoices(prev => prev.filter(invoice => invoice.id !== newInvoice.id));
-        setDeliveries(prev => prev.filter(delivery => delivery.invoiceId !== newInvoice.id));
-        toast({ title: 'Invoice inventory update failed', description: 'The invoice was rolled back because stock could not be updated.', variant: 'destructive' });
-        throw new Error('Invoice inventory update failed.');
+      const remainingQuantity = getProductQuantity(product) - quantitySold;
+      const label = product.type === 'software' ? 'licenses' : 'units';
+      if (remainingQuantity <= 0) {
+        toast({
+          title: '⚠️ Out of Stock!',
+          description: `"${product.name}" (${product.productCode}) has reached 0 ${label}. Restock immediately.`,
+          variant: 'destructive',
+        });
+      } else if (remainingQuantity <= 5) {
+        toast({
+          title: '⚠️ Low Stock Alert',
+          description: `"${product.name}" (${product.productCode}) is running low — only ${remainingQuantity} ${label} remaining.`,
+          variant: 'destructive',
+        });
       }
     }
+
+    setProducts(prev => prev.map(product => {
+      const quantitySold = stockChanges.get(product.id);
+      if (!quantitySold) return product;
+      return 'licenseQuantity' in product
+        ? { ...product, licenseQuantity: product.licenseQuantity - quantitySold }
+        : { ...product, stockQuantity: product.stockQuantity - quantitySold };
+    }));
+
+    const newInventoryLogs = newInvoice.items.flatMap(item => {
+      const product = item.productId && !item.productId.startsWith('repair-service-')
+        ? getProduct(item.productId)
+        : undefined;
+      if (!product) return [];
+      return [{
+        id: crypto.randomUUID(),
+        productId: product.id,
+        productCode: product.productCode,
+        productName: product.name,
+        change: -item.quantity,
+        reason: 'sale' as const,
+        userId: user?.id || '',
+        userName: 'System',
+        timestamp: new Date(),
+        notes: `Invoice ${newInvoice.invoiceNumber}`,
+      }];
+    });
+    if (newInventoryLogs.length > 0) setInventoryLogs(prev => [...newInventoryLogs, ...prev]);
 
     return newInvoice;
   };

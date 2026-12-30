@@ -376,6 +376,37 @@ const BillingPage = () => {
     setIsLoading(true);
 
     try {
+      const productItems = items.filter(item => !item.productId?.startsWith('repair-service-'));
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      const validProductIds = [...new Set(productItems
+        .map(item => item.productId)
+        .filter((id): id is string => Boolean(id && uuidPattern.test(id))))];
+      let existingProductIds = new Set<string>();
+
+      if (validProductIds.length > 0) {
+        const { data: existingProducts, error: productCheckError } = await supabase
+          .from('products')
+          .select('id')
+          .in('id', validProductIds);
+
+        if (productCheckError) throw productCheckError;
+        existingProductIds = new Set((existingProducts || []).map(product => product.id));
+      }
+
+      const missingItems = productItems.filter(item =>
+        !item.productId || !uuidPattern.test(item.productId) || !existingProductIds.has(item.productId)
+      );
+
+      if (missingItems.length > 0) {
+        const missingNames = [...new Set(missingItems.map(item => `${item.productName} (${item.productCode})`))];
+        toast({
+          title: 'Products no longer available',
+          description: `Remove these items and add them again: ${missingNames.join(', ')}.`,
+          variant: 'destructive',
+        });
+        return;
+      }
+
       let invoice: Invoice;
       const creditPaidAmount = paymentMode === 'credit' ? normalizedAmountPaid : grandTotal;
       const invoiceStatus = paymentMode === 'credit'
@@ -430,7 +461,7 @@ const BillingPage = () => {
       console.error('Checkout failed:', error);
       toast({
         title: 'Checkout Failed',
-        description: 'An error occurred while processing the sale. Please try again.',
+        description: error instanceof Error ? error.message : 'An error occurred while processing the sale. Please try again.',
         variant: 'destructive',
       });
     } finally {
